@@ -70,6 +70,18 @@ EXE_FIXED = [
 ]
 
 
+# 폭을 모르는 치환({19} 아이템 이름·{07} 전투 아이템·{10}{0B} 숫자·{1B}) 든 창은 원본 창보다 작게 하지 않음
+# (2026-12-14 하스피 «무지개조개 획» — {19:03} 폭 0 으로 재 4칸 창 → 글자 버퍼 넘쳐 «득»부터 쓰레기)
+UNKW = re.compile(r'\{(19|07|10|0B|1B):')
+WIDEN = []
+
+
+def keep_orig(ko, w, h, px, ow, oh, opx, tag, ri):
+    if UNKW.search(ko) and (ow > w or opx > px):
+        WIDEN.append((tag, ri, w, ow, ko[:30])); return max(w, ow), h, max(px, opx)
+    return w, h, px
+
+
 def r8_rewrite(blk, tr, codec, sub, err, tag):
     """R8 레코드 블록(u16×4 표: 오프셋·w·h·px) 다시 짜기. tr = {레코드: KO}. 번역 레코드 = 새 바이트 + 원문 끝(0 이후) 꼬리 그대로"""
     T = struct.unpack_from('<H', blk, 0)[0]
@@ -85,6 +97,7 @@ def r8_rewrite(blk, tr, codec, sub, err, tag):
             except Exception: tail = b'\0'
             # 전투 쪽 글 찍기는 반각 공백도 12px(전투 결과 화면 실측 2026-11-17 — 8px 로 재면 줄 끝 글자가 잘림 «회복 안 함»→«회복 안»)
             nb = codec.encode(tr[ri]); w2, h2, px2 = P.window(codec, tr[ri].replace(' ', '　'), sub)
+            w2, h2, px2 = keep_orig(tr[ri], w2, h2, px2, w, h, px, tag, ri)
             if w2 > WIN_MAX[0] or h2 > WIN_MAX[1]: err.append((tag, ri, '창 %d칸×%d줄 > %d×%d' % (w2, h2) + WIN_MAX, tr[ri][:30]))
             # 전투 결과 화면(10 구간 3)은 문장을 원문 바이트 길이만큼만 찍음(2026-11-17 실기 «회복 안 함»→«회복 안»)
             if tag == '10s3' and len(nb + tail) > len(seg):
@@ -110,7 +123,9 @@ def map_rewrite(fb, codec, tr, sub, err, tag):
         end = recs[ri + 1][0]; seg = d[o:end]
         if ri in tr:
             _, e = ccmsg.parse(d[:end] + b'\0', o); tail = d[e - 1:end] if e - 1 < end else b'\0'
+            w0, h0, px0 = w, h, px
             w, h, px = P.window(codec, tr[ri], sub)
+            w, h, px = keep_orig(tr[ri], w, h, px, w0, h0, px0, tag, ri)
             if w > WIN_MAX[0] or h > WIN_MAX[1]: err.append((tag, ri, '창 %d칸×%d줄 > %d×%d' % ((w, h) + WIN_MAX), tr[ri][:30]))
             seg = codec.encode(tr[ri]) + tail
         out.append((seg, w, h, px))
@@ -275,7 +290,9 @@ def main():
     small = list(names.values()) + g04build.SCOPE + namebuild.SYL + [t for _, _, _, t in EXE_FIXED]
     for i, k in list(use.items()):
         if byid[i]['kind'] in ('sjis', 'prof'): texts.append(k)
-    codec = krenc.Codec(texts + g04build.SCOPE + namebuild.SYL, small=small)
+    pin = json.load(open(os.path.join(ROOT, 'tools', 'name_slot_pin.json'), encoding='utf8'))   # 이름 입력판 음절 칸 고정(세이브 이름 유지, 11-18 설치판 배정)
+    codec = krenc.Codec(texts + g04build.SCOPE + namebuild.SYL, small=small, pin=pin)
+    assert all(codec.slot[c] == v for c, v in pin.items()), '이름 음절 고정 실패'
     json.dump(codec.slot, open(os.path.join(ROOT, 'work', 'build', '_codec_slot.json'), 'w', encoding='utf8'), ensure_ascii=False)  # 화면 판독용
     one = sum(1 for v in codec.slot.values() if v < 0xA6)
     print('번역 항목 %d · 이름 %d(임시 %d) · 음절 %d(1바이트 %d) · 소형 %d' % (len(use), len(names), ntemp, len(codec.slot), one, len(codec.small)))
@@ -447,6 +464,8 @@ def main():
     print('바꿀 파일 %d개 · 맵 %d · 위반 %d → work/build/_검사.tsv' % (len(repl), len(maps), len(err)))
     for e in err[:15]: print('  ⛔', *e)
     if err: raise SystemExit(1)
+    print('원본 창 크기 유지(폭 모르는 치환)', len(WIDEN))
+    json.dump(WIDEN, open(os.path.join(ROOT, 'work', 'build', '_창유지.json'), 'w', encoding='utf8'), ensure_ascii=False)
     if '--check' in sys.argv or '--dry' in sys.argv: return repl
     dst = os.path.join(ROOT, 'work', 'build', 'full_d%s.bin' % disc)
     import ccget

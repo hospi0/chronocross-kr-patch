@@ -64,7 +64,7 @@ def normalize(s):
     return s
 
 class Codec:
-    def __init__(self, texts, one_max=None, small=()):
+    def __init__(self, texts, one_max=None, small=(), pin=None):
         """small = 전투 소형 글꼴(G04)로도 찍히는 음절(이름·이름 입력판) — 2바이트 칸 맨 앞에 몰아 둔다
         (스프라이트 번호 = 칸 − 0x4B 라서 osak 표 길이가 «가장 뒤 이름 음절 칸»으로 정해짐). self.small = {음절: 칸}"""
         base = cctable.base_table()
@@ -84,11 +84,19 @@ class Codec:
         nOne = len(ONE) if one_max is None else min(one_max, len(ONE))
         small = set(HANGUL.findall(''.join(small)))
         for ch in small: freq.setdefault(ch, 0)
-        order = sorted(freq, key=lambda c: (-freq[c], c))
-        one = order[:nOne]; rest = order[nOne:]
-        for k, ch in enumerate(one): self.slot[ch] = ONE[k]
+        # pin = {음절: 칸} — 이름 입력판 음절 고정(세이브 파일 이름은 글자 번호로 저장 → 빌드마다 바뀌면 이름이 꼬임, 2026-11-19 하스피)
+        pin = dict(pin or {})
+        for ch, i in pin.items():
+            if not (i in ONE or i in TWO) or i in SMALL_RESERVED: raise SystemExit(f'⛔ 고정 칸 잘못 {ch} {i:#x}')
+            self.slot[ch] = i; freq.setdefault(ch, 0)
+        if len(set(pin.values())) != len(pin): raise SystemExit('⛔ 고정 칸 겹침')
+        used = set(pin.values())
+        order = [c for c in sorted(freq, key=lambda c: (-freq[c], c)) if c not in pin]
+        freeOne = [i for i in ONE[:nOne] if i not in used]
+        one = order[:len(freeOne)]; rest = order[len(freeOne):]
+        for k, ch in enumerate(one): self.slot[ch] = freeOne[k]
         # 소형 글꼴 스프라이트 356(= 숫자 0 의 101 + 0xFF «빈 자리», 필드 레벨업 창) 은 비워 둔다 → 칸 0x1AF 에 이름 음절 금지
-        two_small = [c for c in TWO if c not in SMALL_RESERVED]
+        two_small = [c for c in TWO if c not in SMALL_RESERVED and c not in used]
         rs = [c for c in rest if c in small]; ro = [c for c in rest if c not in small]
         for k, ch in enumerate(rs): self.slot[ch] = two_small[k]
         left = [c for c in TWO if c not in set(self.slot.values())]
